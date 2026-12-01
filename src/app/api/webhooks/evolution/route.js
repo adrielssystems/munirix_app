@@ -44,16 +44,12 @@ export async function POST(req) {
       return NextResponse.json({ status: 'instance_not_registered', instance: instanceName });
     }
 
-    // Validar apikey del webhook (exigida si el tenant configuró clave propia; si viene clave, validar contra global)
+    // Validar apikey del webhook si el tenant configuró una clave propia
+    // (Las instancias auto-aprovisionadas reciben un token UUID por instancia en body.apikey distinto a la clave global)
     const incomingApiKey = req.headers.get('apikey') || body.apikey || '';
     const storedApiKey = decryptSecret(tenantConfig.evolution_api_key_encrypted);
-    const expectedGlobalKey = process.env.EVOLUTION_API_KEY || '';
-    if (storedApiKey) {
-      if (!incomingApiKey || incomingApiKey !== storedApiKey) {
-        return NextResponse.json({ error: 'API Key de Evolution inválida' }, { status: 401 });
-      }
-    } else if (expectedGlobalKey && incomingApiKey && incomingApiKey !== expectedGlobalKey) {
-      return NextResponse.json({ error: 'API Key global de Evolution inválida' }, { status: 401 });
+    if (storedApiKey && (!incomingApiKey || incomingApiKey !== storedApiKey)) {
+      return NextResponse.json({ error: 'API Key de Evolution inválida' }, { status: 401 });
     }
 
     if (!eventName.includes('messages.upsert') && eventName !== 'messages_upsert') {
