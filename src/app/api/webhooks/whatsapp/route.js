@@ -1,4 +1,4 @@
-﻿import { NextResponse } from 'next/server';
+import { NextResponse } from 'next/server';
 import { query } from '@/lib/db';
 import { getTenantByMetaIdentifier } from '@/lib/tenants';
 import { verifyMetaSignature, decryptSecret } from '@/lib/crypto';
