@@ -22,7 +22,7 @@ export async function runTenantAIAgent({
   simulate = false,
 }) {
   const [tenantRes, servicesRes, historyRes, contactRes] = await Promise.all([
-    query(`SELECT id, name, industry, account_type, timezone, enabled_modules FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
+    query(`SELECT id, name, industry, account_type, timezone, enabled_modules, branding FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
     query(
       `SELECT id, name, description, duration_minutes, price, currency, preparation_notes, triage_keywords
        FROM services WHERE tenant_id = $1 AND is_active = true ORDER BY name ASC`,
@@ -91,7 +91,17 @@ export async function runTenantAIAgent({
     .join('\n');
 
   const isPersonal = tenant.industry === 'personal' || tenant.account_type === 'personal';
-  const isOwner = Boolean(simulate || !contactId || contactTags.includes('owner'));
+  const ownerPhoneDigits = String(tenant.branding?.owner_phone || '').replace(/[^\d]/g, '');
+  const contactPhoneDigits = String(contact?.phone || '').replace(/[^\d]/g, '');
+  const isOwnerPhoneMatch = Boolean(
+    ownerPhoneDigits &&
+      contactPhoneDigits &&
+      (ownerPhoneDigits === contactPhoneDigits ||
+        (ownerPhoneDigits.length >= 10 &&
+          contactPhoneDigits.length >= 10 &&
+          ownerPhoneDigits.slice(-10) === contactPhoneDigits.slice(-10)))
+  );
+  const isOwner = Boolean(simulate || !contactId || contactTags.includes('owner') || isOwnerPhoneMatch);
   const contactLabel = contact?.name || 'el contacto';
 
   const systemPrompt = isPersonal
