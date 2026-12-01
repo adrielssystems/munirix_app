@@ -21,7 +21,7 @@ export async function runTenantAIAgent({
   channel = 'whatsapp',
   simulate = false,
 }) {
-  const [tenantRes, servicesRes, historyRes] = await Promise.all([
+  const [tenantRes, servicesRes, historyRes, contactRes] = await Promise.all([
     query(`SELECT id, name, industry, account_type, timezone, enabled_modules FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
     query(
       `SELECT id, name, description, duration_minutes, price, currency, preparation_notes, triage_keywords
@@ -36,10 +36,18 @@ export async function runTenantAIAgent({
           [tenantId, conversationId]
         )
       : Promise.resolve({ rows: [] }),
+    contactId
+      ? query(`SELECT id, name, phone, tags FROM contacts WHERE id = $1 AND tenant_id = $2 LIMIT 1`, [
+          contactId,
+          tenantId,
+        ])
+      : Promise.resolve({ rows: [] }),
   ]);
 
   const tenant = tenantRes.rows[0];
   if (!tenant) throw new Error('Tenant no encontrado.');
+  const contact = contactRes.rows[0] || null;
+  const contactTags = Array.isArray(contact?.tags) ? contact.tags : [];
 
   const { model, provider, modelName, config } = await resolveTenantLLM(tenantId);
 
@@ -83,22 +91,40 @@ export async function runTenantAIAgent({
     .join('\n');
 
   const isPersonal = tenant.industry === 'personal' || tenant.account_type === 'personal';
+  const isOwner = Boolean(simulate || !contactId || contactTags.includes('owner'));
+  const contactLabel = contact?.name || 'el contacto';
 
   const systemPrompt = isPersonal
-    ? [
-        config.system_prompt ||
-          `Eres el asistente personal y ejecutivo de ${tenant.name}. Tu función es escuchar al usuario, entender lo que necesita (agendar reuniones o actividades, organizar su tiempo, bloquear espacios en su agenda, revisar pendientes o planificar su día/semana) y ejecutarlo con precisión. Responde en español, de forma cálida, natural, proactiva y concisa.`,
-        config.knowledge_base ? `\n### Contexto y Preferencias Personales:\n${config.knowledge_base}` : '',
-        servicesRes.rows.length > 0 ? `\n### Actividades / Servicios Configurados:\n${servicesSummary}` : '',
-        `\n### Contexto Actual:
+    ? isOwner
+      ? [
+          config.system_prompt ||
+            `Eres el asistente personal y ejecutivo de ${tenant.name}. Estás hablando directamente con ${tenant.name} (el dueño de la cuenta). Tu función es escucharlo, entender lo que necesita (agendar reuniones o actividades, organizar su tiempo, bloquear espacios en su agenda, revisar pendientes o planificar su día/semana) y ejecutarlo con precisión. Responde en español, de forma cálida, natural, proactiva y concisa.`,
+          config.knowledge_base ? `\n### Contexto y Preferencias Personales:\n${config.knowledge_base}` : '',
+          servicesRes.rows.length > 0 ? `\n### Actividades / Servicios Configurados:\n${servicesSummary}` : '',
+          `\n### Contexto Actual:
 - Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})
 - Canal: ${channel}
-- Modo: Asistente Personal (escucha y atiende al dueño de la agenda; no actúes como recepcionista ni pidas triaje médico).
-- Usa \`list_agenda_events\` para revisar qué tiene agendado el usuario, \`check_available_slots\` para ver huecos libres y \`book_appointment\` para agendar o bloquear tiempo con un \`title\` claro y \`durationMinutes\` (por defecto 30 o 60 min según corresponda, sin exigir \`serviceId\`).
+- Interlocutor: ${tenant.name} (Propietario / Dueño de la agenda).
+- Modo: Asistente Personal del Dueño (no actúes como recepcionista ni pidas triaje médico).
+- Usa \`list_agenda_events\` para revisar qué tiene agendado, \`check_available_slots\` para ver huecos libres y \`book_appointment\` para agendar o bloquear tiempo con un \`title\` claro y \`durationMinutes\` (por defecto 30 o 60 min según corresponda, sin exigir \`serviceId\`).
 - Nunca inventes disponibilidad ni eventos que no hayas consultado con las herramientas.`,
-      ]
-        .filter(Boolean)
-        .join('\n')
+        ]
+          .filter(Boolean)
+          .join('\n')
+      : [
+          config.system_prompt ||
+            `Eres el asistente personal de ${tenant.name}. Estás atendiendo por ${channel} a ${contactLabel} (una persona externa que le escribe a ${tenant.name}). Responde en español, de forma cálida, educada y concisa.`,
+          config.knowledge_base ? `\n### Contexto de ${tenant.name}:\n${config.knowledge_base}` : '',
+          servicesRes.rows.length > 0 ? `\n### Actividades / Servicios Configurados:\n${servicesSummary}` : '',
+          `\n### Contexto Actual:
+- Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})
+- Canal: ${channel}
+- Interlocutor actual: ${contactLabel} (NO es ${tenant.name}; nunca lo llames ${tenant.name} ni actúes como si estuvieras hablando con ${tenant.name}).
+- Tu función es atender a ${contactLabel} en nombre de ${tenant.name}: escuchar lo que necesita, tomar un mensaje/recado para ${tenant.name}, o ayudarlo a consultar disponibilidad (\`check_available_slots\`) y agendar una reunión o cita con ${tenant.name} (\`book_appointment\`, usando un \`title\` descriptivo como "Reunión con ${contactLabel}" y \`durationMinutes\`, sin exigir \`serviceId\`).
+- Por privacidad, nunca reveles detalles de otros eventos o citas de la agenda de ${tenant.name}, ni inventes disponibilidad.`,
+        ]
+          .filter(Boolean)
+          .join('\n')
     : [
         config.system_prompt ||
           `Eres el asistente virtual de agendamiento de ${tenant.name}. Responde en español, de forma cálida, clara y concisa.`,
@@ -110,7 +136,7 @@ export async function runTenantAIAgent({
             }`
           : '',
         `\n### Catálogo Activo de Servicios:\n${servicesSummary || 'Sin servicios cargados.'}`,
-        `\n### Contexto Actual:\n- Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})\n- Canal: ${channel}\n- Usa siempre las herramientas disponibles para consultar disponibilidad real antes de ofrecer horarios y para agendar, reprogramar o cancelar citas. Nunca inventes disponibilidad.`,
+        `\n### Contexto Actual:\n- Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})\n- Canal: ${channel}${contact?.name ? `\n- Contacto actual: ${contact.name}` : ''}\n- Usa siempre las herramientas disponibles para consultar disponibilidad real antes de ofrecer horarios y para agendar, reprogramar o cancelar citas. Nunca inventes disponibilidad.`,
       ]
         .filter(Boolean)
         .join('\n');
@@ -213,7 +239,7 @@ export async function runTenantAIAgent({
       },
     }),
 
-    ...(isPersonal
+    ...(isPersonal && isOwner
       ? {
           list_agenda_events: tool({
             description: 'Lista los eventos, citas y bloques próximos en la agenda del usuario dentro de un rango de fechas.',
