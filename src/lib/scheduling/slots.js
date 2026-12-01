@@ -249,6 +249,8 @@ export async function createAppointment({
   triageReason = null,
   notes = null,
   source = 'manual',
+  title: customTitle = null,
+  durationMinutes: customDurationMinutes = null,
 }) {
   const [tenantRes, contactRes, serviceRes] = await Promise.all([
     query(`SELECT timezone FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
@@ -263,11 +265,18 @@ export async function createAppointment({
   if (!contact) throw new Error('Contacto no encontrado en este tenant.');
 
   const service = serviceRes.rows[0] || null;
-  const durationMinutes = service?.duration_minutes || 30;
+  const parsedDuration = Number(customDurationMinutes);
+  const durationMinutes =
+    Number.isFinite(parsedDuration) && parsedDuration > 0
+      ? parsedDuration
+      : service?.duration_minutes || 30;
   const startDate = new Date(startAtIso);
   if (Number.isNaN(startDate.getTime())) throw new Error('Fecha/hora de inicio inválida.');
   const endDate = new Date(startDate.getTime() + durationMinutes * 60 * 1000);
-  const title = service?.name || 'Consulta';
+  const title =
+    (customTitle && String(customTitle).trim()) ||
+    service?.name ||
+    (triageReason ? String(triageReason).trim().slice(0, 80) : 'Actividad / Cita');
 
   // Verificar conflicto en Google Calendar antes de insertar
   const googleBusy = await getGoogleBusyIntervals(
@@ -277,7 +286,7 @@ export async function createAppointment({
     timezone
   );
   if (googleBusy.some((b) => overlaps(startDate, endDate, b.start, b.end))) {
-    throw new Error('Ese horario está ocupado en el Google Calendar del consultorio.');
+    throw new Error('Ese horario ya está ocupado en Google Calendar.');
   }
 
   let appointment;

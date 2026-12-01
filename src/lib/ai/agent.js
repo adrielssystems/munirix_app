@@ -22,7 +22,7 @@ export async function runTenantAIAgent({
   simulate = false,
 }) {
   const [tenantRes, servicesRes, historyRes] = await Promise.all([
-    query(`SELECT id, name, industry, timezone, enabled_modules FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
+    query(`SELECT id, name, industry, account_type, timezone, enabled_modules FROM tenants WHERE id = $1 LIMIT 1`, [tenantId]),
     query(
       `SELECT id, name, description, duration_minutes, price, currency, preparation_notes, triage_keywords
        FROM services WHERE tenant_id = $1 AND is_active = true ORDER BY name ASC`,
@@ -82,21 +82,38 @@ export async function runTenantAIAgent({
     )
     .join('\n');
 
-  const systemPrompt = [
-    config.system_prompt ||
-      `Eres el asistente virtual de agendamiento de ${tenant.name}. Responde en español, de forma cálida, clara y concisa.`,
-    config.knowledge_base ? `\n### Base de Conocimiento del Consultorio / Negocio:\n${config.knowledge_base}` : '',
-    config.triage_enabled
-      ? `\n### Regla de Triaje Obligatoria:\n${
-          config.triage_prompt ||
-          'Antes de confirmar una cita, pregunta el motivo de consulta para elegir el servicio con la duración correcta e indica cualquier preparación previa.'
-        }`
-      : '',
-    `\n### Catálogo Activo de Servicios:\n${servicesSummary || 'Sin servicios cargados.'}`,
-    `\n### Contexto Actual:\n- Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})\n- Canal: ${channel}\n- Usa siempre las herramientas disponibles para consultar disponibilidad real antes de ofrecer horarios y para agendar, reprogramar o cancelar citas. Nunca inventes disponibilidad.`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+  const isPersonal = tenant.industry === 'personal' || tenant.account_type === 'personal';
+
+  const systemPrompt = isPersonal
+    ? [
+        config.system_prompt ||
+          `Eres el asistente personal y ejecutivo de ${tenant.name}. Tu función es escuchar al usuario, entender lo que necesita (agendar reuniones o actividades, organizar su tiempo, bloquear espacios en su agenda, revisar pendientes o planificar su día/semana) y ejecutarlo con precisión. Responde en español, de forma cálida, natural, proactiva y concisa.`,
+        config.knowledge_base ? `\n### Contexto y Preferencias Personales:\n${config.knowledge_base}` : '',
+        servicesRes.rows.length > 0 ? `\n### Actividades / Servicios Configurados:\n${servicesSummary}` : '',
+        `\n### Contexto Actual:
+- Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})
+- Canal: ${channel}
+- Modo: Asistente Personal (escucha y atiende al dueño de la agenda; no actúes como recepcionista ni pidas triaje médico).
+- Usa \`list_agenda_events\` para revisar qué tiene agendado el usuario, \`check_available_slots\` para ver huecos libres y \`book_appointment\` para agendar o bloquear tiempo con un \`title\` claro y \`durationMinutes\` (por defecto 30 o 60 min según corresponda, sin exigir \`serviceId\`).
+- Nunca inventes disponibilidad ni eventos que no hayas consultado con las herramientas.`,
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : [
+        config.system_prompt ||
+          `Eres el asistente virtual de agendamiento de ${tenant.name}. Responde en español, de forma cálida, clara y concisa.`,
+        config.knowledge_base ? `\n### Base de Conocimiento del Consultorio / Negocio:\n${config.knowledge_base}` : '',
+        config.triage_enabled
+          ? `\n### Regla de Triaje Obligatoria:\n${
+              config.triage_prompt ||
+              'Antes de confirmar una cita, pregunta el motivo de consulta para elegir el servicio con la duración correcta e indica cualquier preparación previa.'
+            }`
+          : '',
+        `\n### Catálogo Activo de Servicios:\n${servicesSummary || 'Sin servicios cargados.'}`,
+        `\n### Contexto Actual:\n- Fecha hoy (${tenant.timezone}): ${todayIso} (${nowStr})\n- Canal: ${channel}\n- Usa siempre las herramientas disponibles para consultar disponibilidad real antes de ofrecer horarios y para agendar, reprogramar o cancelar citas. Nunca inventes disponibilidad.`,
+      ]
+        .filter(Boolean)
+        .join('\n');
 
   const priorMessages = historyRes.rows
     .reverse()
@@ -118,28 +135,34 @@ export async function runTenantAIAgent({
   const executedTools = [];
 
   const tools = {
-    get_services_catalog: tool({
-      description: 'Devuelve la lista de servicios, precios, duraciones y preparación previa del consultorio.',
-      inputSchema: z.object({}),
-      execute: async () => {
-        executedTools.push('get_services_catalog');
-        return { services: servicesRes.rows };
-      },
-    }),
+    ...(!isPersonal || servicesRes.rows.length > 0
+      ? {
+          get_services_catalog: tool({
+            description: 'Devuelve la lista de servicios, precios, duraciones y preparación previa.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              executedTools.push('get_services_catalog');
+              return { services: servicesRes.rows };
+            },
+          }),
+        }
+      : {}),
 
     check_available_slots: tool({
       description:
-        'Consulta los horarios realmente disponibles para una fecha (YYYY-MM-DD) y servicio específico, cruzando la agenda interna y Google Calendar.',
+        'Consulta los horarios realmente disponibles para una fecha (YYYY-MM-DD), cruzando la agenda interna y Google Calendar.',
       inputSchema: z.object({
         date: z.string().describe('Fecha en formato YYYY-MM-DD'),
-        serviceId: z.string().optional().describe('UUID del servicio seleccionado según el motivo de consulta'),
+        serviceId: z.string().optional().describe('UUID del servicio seleccionado (opcional)'),
+        durationMinutes: z.number().int().min(10).max(480).optional().describe('Duración deseada en minutos (ej. 30, 60) si no se especifica servicio'),
       }),
-      execute: async ({ date, serviceId }) => {
+      execute: async ({ date, serviceId, durationMinutes }) => {
         executedTools.push(`check_available_slots(${date})`);
         const availability = await getAvailableSlots({
           tenantId,
           dateStr: date,
           serviceId: serviceId || null,
+          durationMinutes: durationMinutes || null,
         });
         return {
           date: availability.date,
@@ -152,26 +175,31 @@ export async function runTenantAIAgent({
     }),
 
     book_appointment: tool({
-      description: 'Reserva oficialmente una cita en la agenda y la sincroniza con Google Calendar.',
+      description: 'Reserva oficialmente una cita, reunión o bloqueo de tiempo en la agenda y la sincroniza con Google Calendar.',
       inputSchema: z.object({
-        serviceId: z.string().describe('UUID del servicio según el triaje'),
+        serviceId: z.string().optional().describe('UUID del servicio según el triaje (opcional en modo personal)'),
+        title: z.string().optional().describe('Título corto de la actividad, reunión o bloqueo (ej. "Reunión con equipo", "Bloque de enfoque")'),
+        durationMinutes: z.number().int().min(10).max(480).optional().describe('Duración en minutos (por defecto 30 si no hay servicio)'),
         startAtIso: z.string().describe('Fecha y hora exacta en formato ISO obtenida de check_available_slots'),
-        triageReason: z.string().describe('Motivo de consulta expresado por el paciente/cliente'),
+        triageReason: z.string().optional().describe('Motivo, detalle o notas de la cita o actividad'),
       }),
-      execute: async ({ serviceId, startAtIso, triageReason }) => {
+      execute: async ({ serviceId, title, durationMinutes, startAtIso, triageReason }) => {
         executedTools.push(`book_appointment(${startAtIso})`);
+        const reason = triageReason || title || 'Actividad agendada';
         if (simulate || !contactId) {
           return {
             simulated: true,
-            message: `Simulación exitosa: se reservaría el servicio ${serviceId} el ${startAtIso} por motivo "${triageReason}".`,
+            message: `Simulación exitosa: se agendaría "${title || serviceId || reason}" el ${startAtIso}${durationMinutes ? ` (${durationMinutes} min)` : ''}.`,
           };
         }
         const booked = await createAppointment({
           tenantId,
           contactId,
-          serviceId,
+          serviceId: serviceId || null,
+          title: title || null,
+          durationMinutes: durationMinutes || null,
           startAtIso,
-          triageReason,
+          triageReason: reason,
           source: `ai_${channel}`,
         });
         return {
@@ -185,28 +213,63 @@ export async function runTenantAIAgent({
       },
     }),
 
-    list_patient_appointments: tool({
-      description: 'Lista las citas próximas activas del paciente actual para reprogramar o cancelar.',
-      inputSchema: z.object({}),
-      execute: async () => {
-        executedTools.push('list_patient_appointments');
-        if (!contactId) return { appointments: [] };
-        const res = await query(
-          `SELECT id, title, start_at, status, triage_reason
-           FROM appointments
-           WHERE tenant_id = $1 AND contact_id = $2
-             AND status IN ('scheduled', 'confirmed') AND start_at >= NOW()
-           ORDER BY start_at ASC LIMIT 5`,
-          [tenantId, contactId]
-        );
-        return {
-          appointments: res.rows.map((a) => ({
-            ...a,
-            formattedStart: formatInTimezone(a.start_at, tenant.timezone),
-          })),
-        };
-      },
-    }),
+    ...(isPersonal
+      ? {
+          list_agenda_events: tool({
+            description: 'Lista los eventos, citas y bloques próximos en la agenda del usuario dentro de un rango de fechas.',
+            inputSchema: z.object({
+              dateFrom: z.string().optional().describe('Fecha inicio YYYY-MM-DD (por defecto hoy)'),
+              dateTo: z.string().optional().describe('Fecha fin YYYY-MM-DD (por defecto 7 días desde hoy)'),
+            }),
+            execute: async ({ dateFrom, dateTo }) => {
+              executedTools.push('list_agenda_events');
+              const fromDate = dateFrom ? new Date(`${dateFrom}T00:00:00Z`) : new Date();
+              const toDate = dateTo
+                ? new Date(`${dateTo}T23:59:59Z`)
+                : new Date(fromDate.getTime() + 7 * 24 * 60 * 60 * 1000);
+              const res = await query(
+                `SELECT a.id, a.title, a.start_at, a.end_at, a.status, a.triage_reason, c.name AS contact_name
+                 FROM appointments a
+                 LEFT JOIN contacts c ON c.id = a.contact_id
+                 WHERE a.tenant_id = $1
+                   AND a.status IN ('scheduled', 'confirmed')
+                   AND a.start_at >= $2 AND a.start_at <= $3
+                 ORDER BY a.start_at ASC LIMIT 25`,
+                [tenantId, fromDate.toISOString(), toDate.toISOString()]
+              );
+              return {
+                events: res.rows.map((a) => ({
+                  ...a,
+                  formattedStart: formatInTimezone(a.start_at, tenant.timezone),
+                })),
+              };
+            },
+          }),
+        }
+      : {
+          list_patient_appointments: tool({
+            description: 'Lista las citas próximas activas del paciente actual para reprogramar o cancelar.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              executedTools.push('list_patient_appointments');
+              if (!contactId) return { appointments: [] };
+              const res = await query(
+                `SELECT id, title, start_at, status, triage_reason
+                 FROM appointments
+                 WHERE tenant_id = $1 AND contact_id = $2
+                   AND status IN ('scheduled', 'confirmed') AND start_at >= NOW()
+                 ORDER BY start_at ASC LIMIT 5`,
+                [tenantId, contactId]
+              );
+              return {
+                appointments: res.rows.map((a) => ({
+                  ...a,
+                  formattedStart: formatInTimezone(a.start_at, tenant.timezone),
+                })),
+              };
+            },
+          }),
+        }),
 
     reschedule_appointment: tool({
       description: 'Reprograma una cita existente a una nueva fecha y hora ISO disponible.',
