@@ -3,7 +3,9 @@ import { query } from '@/lib/db';
 import { getTenantByEvolutionInstance } from '@/lib/tenants';
 import { decryptSecret } from '@/lib/crypto';
 import { runTenantAIAgent } from '@/lib/ai/agent';
+import { transcribeAudio } from '@/lib/ai/transcribe';
 import { sendWhatsAppText } from '@/lib/meta/whatsapp';
+import { getEvolutionMediaBase64 } from '@/lib/meta/evolution';
 import { updateAppointmentState } from '@/lib/scheduling/slots';
 
 export const dynamic = 'force-dynamic';
@@ -72,10 +74,45 @@ export async function POST(req) {
     const externalMessageId = key.id || null;
     const senderNumber = remoteJid.split('@')[0].replace(/[^\d]/g, '');
     const contactName = data.pushName || `Cliente ${senderNumber}`;
-    const messageText = extractEvolutionText(data.message).trim();
+    let messageText = extractEvolutionText(data.message).trim();
+    let messageType = 'text';
+
+    // Soporte para notas de voz / audio (audioMessage o pttMessage)
+    const audioMsg = data.message?.audioMessage || data.message?.pttMessage || null;
+    if (!messageText && audioMsg) {
+      try {
+        let base64Data = data.message?.base64 || data.base64 || null;
+        let mimeType = audioMsg.mimetype || 'audio/ogg';
+
+        if (!base64Data) {
+          const apiUrl = tenantConfig.evolution_api_url || process.env.EVOLUTION_API_URL || '';
+          const apiKey = storedApiKey || process.env.EVOLUTION_API_KEY || '';
+          if (apiUrl && apiKey) {
+            const mediaRes = await getEvolutionMediaBase64({
+              apiUrl,
+              apiKey,
+              instance: instanceName,
+              message: { key, message: data.message },
+            });
+            base64Data = mediaRes?.base64 || null;
+            if (mediaRes?.mimetype) mimeType = mediaRes.mimetype;
+          }
+        }
+
+        if (base64Data) {
+          const transcribed = await transcribeAudio({ tenantId, base64Data, mimeType });
+          if (transcribed?.text && !transcribed.text.includes('[AUDIO_ININTELIGIBLE]')) {
+            messageText = transcribed.text;
+            messageType = 'audio';
+          }
+        }
+      } catch (audioErr) {
+        console.warn('[EVOLUTION AUDIO TRANSCRIBE ERROR]:', audioErr.message);
+      }
+    }
 
     if (!messageText) {
-      return NextResponse.json({ status: 'ignored_empty_text' });
+      return NextResponse.json({ status: audioMsg ? 'ignored_unreadable_audio' : 'ignored_empty_text' });
     }
 
     // Idempotencia por key.id
@@ -104,6 +141,8 @@ export async function POST(req) {
     );
     const contactId = contactRes.rows[0].id;
 
+    const previewText = messageType === 'audio' ? `🎙️ ${messageText}` : messageText;
+
     // 2. Upsert Conversación
     const convRes = await query(
       `INSERT INTO conversations (tenant_id, contact_id, channel, session_id, last_message_preview, last_message_at, unread_count)
@@ -115,17 +154,17 @@ export async function POST(req) {
          unread_count = conversations.unread_count + 1,
          updated_at = NOW()
        RETURNING id, ai_enabled`,
-      [tenantId, contactId, senderNumber, messageText]
+      [tenantId, contactId, senderNumber, previewText]
     );
     const conversation = convRes.rows[0];
 
     // 3. Guardar Mensaje entrante
     const savedMsgRes = await query(
       `INSERT INTO messages (tenant_id, conversation_id, sender_type, sender_id, content, message_type, external_message_id, delivery_status, payload)
-       VALUES ($1, $2, 'contact', $3, $4, 'text', $5, 'received', $6::jsonb)
+       VALUES ($1, $2, 'contact', $3, $4, $5, $6, 'received', $7::jsonb)
        ON CONFLICT (tenant_id, external_message_id) WHERE external_message_id IS NOT NULL DO NOTHING
        RETURNING id`,
-      [tenantId, conversation.id, senderNumber, messageText, externalMessageId, JSON.stringify(data)]
+      [tenantId, conversation.id, senderNumber, messageText, messageType, externalMessageId, JSON.stringify(data)]
     );
     const savedMessageId = savedMsgRes.rows[0]?.id || null;
 

@@ -3,8 +3,29 @@ import { query } from '@/lib/db';
 import { getTenantByMetaIdentifier } from '@/lib/tenants';
 import { verifyMetaSignature, decryptSecret } from '@/lib/crypto';
 import { runTenantAIAgent } from '@/lib/ai/agent';
+import { transcribeAudio } from '@/lib/ai/transcribe';
 import { sendWhatsAppText } from '@/lib/meta/whatsapp';
 import { updateAppointmentState } from '@/lib/scheduling/slots';
+
+async function fetchMetaMediaBase64(mediaId, accessToken) {
+  if (!mediaId || !accessToken) return null;
+  const metaRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(mediaId)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!metaRes.ok) return null;
+  const metaJson = await metaRes.json().catch(() => null);
+  if (!metaJson?.url) return null;
+
+  const binRes = await fetch(metaJson.url, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!binRes.ok) return null;
+  const arrayBuf = await binRes.arrayBuffer();
+  return {
+    base64: Buffer.from(arrayBuf).toString('base64'),
+    mimeType: metaJson.mime_type || binRes.headers.get('content-type') || 'audio/ogg',
+  };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -131,6 +152,25 @@ export async function POST(req) {
     } else if (['image', 'video', 'audio', 'document'].includes(messageType)) {
       messageText = incomingMessage[messageType]?.caption || `[Multimedia: ${messageType}]`;
       mediaUrl = incomingMessage[messageType]?.id || null;
+
+      if (messageType === 'audio' && mediaUrl) {
+        try {
+          const accessToken = decryptSecret(tenantConfig.access_token);
+          const media = await fetchMetaMediaBase64(mediaUrl, accessToken);
+          if (media?.base64) {
+            const transcribed = await transcribeAudio({
+              tenantId,
+              base64Data: media.base64,
+              mimeType: incomingMessage.audio?.mime_type || media.mimeType,
+            });
+            if (transcribed?.text && !transcribed.text.includes('[AUDIO_ININTELIGIBLE]')) {
+              messageText = transcribed.text;
+            }
+          }
+        } catch (audioErr) {
+          console.warn('[META AUDIO TRANSCRIBE ERROR]:', audioErr.message);
+        }
+      }
     }
 
     // 1. Upsert atómico de Contacto sin duplicados

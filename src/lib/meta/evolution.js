@@ -104,6 +104,21 @@ export async function sendEvolutionText({ apiUrl, apiKey, instance, toPhone, tex
   };
 }
 
+export async function getEvolutionMediaBase64({ apiUrl, apiKey, instance, message }) {
+  return evolutionFetch(
+    apiUrl,
+    apiKey,
+    `/chat/getBase64FromMediaMessage/${encodeURIComponent(instance)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        message,
+        convertToMp4: false,
+      }),
+    }
+  );
+}
+
 export async function deleteEvolutionInstance({ apiUrl, apiKey, instance }) {
   if (!instance) return null;
   try {
