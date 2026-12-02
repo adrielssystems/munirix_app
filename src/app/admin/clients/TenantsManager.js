@@ -10,6 +10,10 @@ import {
   Sparkles,
   Calendar,
   X,
+  Wrench,
+  Save,
+  Bot,
+  Activity,
 } from 'lucide-react';
 import SpotlightCard from '@/components/ui/SpotlightCard';
 import SquishSwitch from '@/components/ui/SquishSwitch';
@@ -32,6 +36,15 @@ export default function TenantsManager({ initialTenants }) {
   const [toast, setToast] = useState(null);
   const [confirmDialog, setConfirmDialog] = useState(null);
   const [editingTenant, setEditingTenant] = useState(null);
+  const [inspectTenant, setInspectTenant] = useState(null);
+  const [inspectTab, setInspectTab] = useState('general');
+  const [inspectLoading, setInspectLoading] = useState(false);
+  const [inspectSaving, setInspectSaving] = useState(false);
+  const [inspectData, setInspectData] = useState(null);
+  const [inspectForm, setInspectForm] = useState(null);
+  const [analysisQuestion, setAnalysisQuestion] = useState('');
+  const [analyzing, setAnalyzing] = useState(false);
+  const [analysisResult, setAnalysisResult] = useState(null);
   const [showCreate, setShowCreate] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -54,6 +67,123 @@ export default function TenantsManager({ initialTenants }) {
     if (res.ok) {
       const data = await res.json();
       setTenants(data.tenants || []);
+    }
+  };
+
+  const openInspector = async (tenant) => {
+    if (inspectTenant?.id === tenant.id) {
+      setInspectTenant(null);
+      return;
+    }
+    setEditingTenant(null);
+    setInspectTenant(tenant);
+    setInspectTab('general');
+    setInspectLoading(true);
+    setAnalysisResult(null);
+    try {
+      const res = await fetch(`/api/admin/tenants/${tenant.id}`, { cache: 'no-store' });
+      const data = await res.json();
+      if (!res.ok) {
+        setToast({ type: 'error', title: 'Error', message: data.error || 'No se pudo cargar la configuración.' });
+        setInspectTenant(null);
+        return;
+      }
+      setInspectData(data);
+      setInspectForm({
+        name: data.tenant.name || '',
+        account_type: data.tenant.account_type || (data.tenant.industry === 'personal' ? 'personal' : 'business'),
+        industry: data.tenant.industry || 'general',
+        timezone: data.tenant.timezone || 'America/Caracas',
+        owner_phone: data.tenant.branding?.owner_phone || '',
+        onboarding_completed: Boolean(data.tenant.onboarding_completed),
+        bot_enabled: data.whatsappConfig?.bot_enabled ?? true,
+        evolution_instance: data.whatsappConfig?.evolution_instance || data.tenant.slug || '',
+        ai_enabled: data.aiConfig?.enabled ?? true,
+        ai_provider: data.aiConfig?.provider || 'gemini',
+        ai_model: data.aiConfig?.model || 'gemini-3.8-flash',
+        temperature: Number(data.aiConfig?.temperature ?? 0.3),
+        triage_enabled: data.aiConfig?.triage_enabled ?? true,
+        triage_prompt: data.aiConfig?.triage_prompt || '',
+        system_prompt: data.aiConfig?.system_prompt || '',
+        knowledge_base: data.aiConfig?.knowledge_base || '',
+        handoff_keywords: Array.isArray(data.aiConfig?.handoff_keywords)
+          ? data.aiConfig.handoff_keywords.join(', ')
+          : '',
+      });
+    } catch {
+      setToast({ type: 'error', title: 'Error de red', message: 'No se pudo consultar el tenant.' });
+      setInspectTenant(null);
+    } finally {
+      setInspectLoading(false);
+    }
+  };
+
+  const saveInspector = async () => {
+    if (!inspectTenant || !inspectForm) return;
+    setInspectSaving(true);
+    try {
+      const res = await fetch(`/api/admin/tenants/${inspectTenant.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: inspectForm.name,
+          account_type: inspectForm.account_type,
+          industry: inspectForm.industry,
+          timezone: inspectForm.timezone,
+          onboarding_completed: inspectForm.onboarding_completed,
+          branding: {
+            owner_phone: String(inspectForm.owner_phone || '').replace(/[^\d]/g, ''),
+          },
+          aiConfig: {
+            enabled: inspectForm.ai_enabled,
+            provider: inspectForm.ai_provider,
+            model: inspectForm.ai_model,
+            temperature: Number(inspectForm.temperature ?? 0.3),
+            triage_enabled: inspectForm.triage_enabled,
+            triage_prompt: inspectForm.triage_prompt,
+            system_prompt: inspectForm.system_prompt,
+            knowledge_base: inspectForm.knowledge_base,
+            handoff_keywords: inspectForm.handoff_keywords,
+          },
+          whatsappConfig: {
+            bot_enabled: inspectForm.bot_enabled,
+            evolution_instance: inspectForm.evolution_instance,
+          },
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setToast({ type: 'error', title: 'Error al guardar', message: data.error || 'No se pudo guardar.' });
+        return;
+      }
+      await refreshTenants();
+      setToast({ type: 'success', title: 'Soporte guardado', message: `Configuración de ${inspectForm.name} actualizada.` });
+    } catch {
+      setToast({ type: 'error', title: 'Error de red', message: 'No se pudo conectar al servidor.' });
+    } finally {
+      setInspectSaving(false);
+    }
+  };
+
+  const runAiAnalysis = async () => {
+    if (!inspectTenant) return;
+    setAnalyzing(true);
+    try {
+      const res = await fetch(`/api/admin/tenants/${inspectTenant.id}/analyze`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: analysisQuestion }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setToast({ type: 'error', title: 'Error en análisis IA', message: data.error || 'No se pudo analizar.' });
+        return;
+      }
+      setAnalysisResult(data);
+    } catch {
+      setToast({ type: 'error', title: 'Error de red', message: 'No se pudo ejecutar el análisis.' });
+    } finally {
+      setAnalyzing(false);
     }
   };
 
@@ -459,16 +589,30 @@ export default function TenantsManager({ initialTenants }) {
                 ))}
               </div>
 
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', borderTop: '1px solid var(--border-hairline)', paddingTop: '0.85rem' }}>
-                <button
-                  type="button"
-                  className="hc-btn"
-                  style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem' }}
-                  onClick={() => setEditingTenant(editingTenant?.id === tenant.id ? null : tenant)}
-                >
-                  <Sliders size={14} />
-                  <span>Módulos</span>
-                </button>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', borderTop: '1px solid var(--border-hairline)', paddingTop: '0.85rem', flexWrap: 'wrap' }}>
+                <div style={{ display: 'flex', gap: '0.4rem' }}>
+                  <button
+                    type="button"
+                    className="hc-btn"
+                    style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem' }}
+                    onClick={() => openInspector(tenant)}
+                  >
+                    <Wrench size={14} />
+                    <span>Soporte / IA</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="hc-btn"
+                    style={{ padding: '0.45rem 0.75rem', fontSize: '0.8rem' }}
+                    onClick={() => {
+                      setInspectTenant(null);
+                      setEditingTenant(editingTenant?.id === tenant.id ? null : tenant);
+                    }}
+                  >
+                    <Sliders size={14} />
+                    <span>Módulos</span>
+                  </button>
+                </div>
                 <div style={{ display: 'flex', gap: '0.45rem' }}>
                   <button
                     type="button"
@@ -557,6 +701,392 @@ export default function TenantsManager({ initialTenants }) {
               );
             })}
           </div>
+        </SpotlightCard>
+      )}
+
+      {inspectTenant && (
+        <SpotlightCard
+          spotlightColor="#8B5CF6"
+          intensity={0.14}
+          borderGlow={0.6}
+          style={{ padding: '1.65rem', borderRadius: '16px', backgroundColor: '#111520' }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', marginBottom: '1.1rem', flexWrap: 'wrap' }}>
+            <div>
+              <h2 style={{ fontSize: '1.2rem', fontWeight: 700 }}>
+                Soporte, Prompt & Análisis IA — {inspectTenant.name}
+              </h2>
+              <p style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                Inspecciona y corrige la configuración, edita el prompt del agente o ejecuta un diagnóstico con IA.
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: '0.5rem' }}>
+              {inspectForm && (
+                <button
+                  type="button"
+                  className="hc-btn hc-btn-primary"
+                  disabled={inspectSaving}
+                  onClick={saveInspector}
+                >
+                  <Save size={15} />
+                  <span>{inspectSaving ? 'Guardando...' : 'Guardar Cambios'}</span>
+                </button>
+              )}
+              <button type="button" className="hc-btn" onClick={() => setInspectTenant(null)}>
+                <X size={16} />
+              </button>
+            </div>
+          </div>
+
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '1.2rem' }}>
+            {[
+              { id: 'general', label: 'Cuenta & WhatsApp' },
+              { id: 'prompt', label: 'Prompt & IA' },
+              { id: 'analysis', label: 'Análisis con IA' },
+              { id: 'logs', label: 'Logs & Mensajes' },
+            ].map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                className={`hc-btn ${inspectTab === t.id ? 'hc-btn-primary' : ''}`}
+                style={{ padding: '0.45rem 0.9rem', fontSize: '0.82rem' }}
+                onClick={() => setInspectTab(t.id)}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+
+          {inspectLoading || !inspectForm ? (
+            <p style={{ color: 'var(--text-secondary)', fontSize: '0.9rem' }}>Cargando configuración del tenant...</p>
+          ) : (
+            <>
+              {inspectTab === 'general' && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: '1rem' }}>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                      Nombre del Espacio
+                    </label>
+                    <input
+                      className="hc-input"
+                      value={inspectForm.name}
+                      onChange={(e) => setInspectForm({ ...inspectForm, name: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                      Tipo de Cuenta
+                    </label>
+                    <select
+                      className="hc-select"
+                      value={inspectForm.account_type}
+                      onChange={(e) => setInspectForm({ ...inspectForm, account_type: e.target.value })}
+                    >
+                      <option value="business">Negocio / Empresa</option>
+                      <option value="personal">Agente Personal</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                      Vertical / Industria
+                    </label>
+                    <select
+                      className="hc-select"
+                      value={inspectForm.industry}
+                      onChange={(e) => setInspectForm({ ...inspectForm, industry: e.target.value })}
+                    >
+                      {Object.entries(INDUSTRY_PRESETS).map(([key, preset]) => (
+                        <option key={key} value={key}>{preset.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                      Zona Horaria
+                    </label>
+                    <select
+                      className="hc-select"
+                      value={inspectForm.timezone}
+                      onChange={(e) => setInspectForm({ ...inspectForm, timezone: e.target.value })}
+                    >
+                      {TIMEZONES.map((tz) => (
+                        <option key={tz} value={tz}>{tz}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                      Teléfono Personal del Dueño (owner_phone)
+                    </label>
+                    <input
+                      className="hc-input"
+                      placeholder="Ej: 584121234567"
+                      value={inspectForm.owner_phone}
+                      onChange={(e) => setInspectForm({ ...inspectForm, owner_phone: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                      Instancia Evolution API
+                    </label>
+                    <input
+                      className="hc-input"
+                      value={inspectForm.evolution_instance}
+                      onChange={(e) => setInspectForm({ ...inspectForm, evolution_instance: e.target.value })}
+                    />
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', paddingTop: '1.2rem' }}>
+                    <input
+                      id="insp-bot-enabled"
+                      type="checkbox"
+                      checked={inspectForm.bot_enabled}
+                      onChange={(e) => setInspectForm({ ...inspectForm, bot_enabled: e.target.checked })}
+                    />
+                    <label htmlFor="insp-bot-enabled" style={{ fontSize: '0.85rem' }}>
+                      Bot de WhatsApp Activo
+                    </label>
+                  </div>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', paddingTop: '1.2rem' }}>
+                    <input
+                      id="insp-onb-done"
+                      type="checkbox"
+                      checked={inspectForm.onboarding_completed}
+                      onChange={(e) => setInspectForm({ ...inspectForm, onboarding_completed: e.target.checked })}
+                    />
+                    <label htmlFor="insp-onb-done" style={{ fontSize: '0.85rem' }}>
+                      Onboarding Completado
+                    </label>
+                  </div>
+                </div>
+              )}
+
+              {inspectTab === 'prompt' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.9rem' }}>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                        Proveedor IA
+                      </label>
+                      <select
+                        className="hc-select"
+                        value={inspectForm.ai_provider}
+                        onChange={(e) => setInspectForm({ ...inspectForm, ai_provider: e.target.value })}
+                      >
+                        <option value="gemini">Google Gemini</option>
+                        <option value="deepseek">DeepSeek</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="anthropic">Anthropic</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                        Modelo
+                      </label>
+                      <input
+                        className="hc-input"
+                        value={inspectForm.ai_model}
+                        onChange={(e) => setInspectForm({ ...inspectForm, ai_model: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.3rem' }}>
+                        Temperatura ({inspectForm.temperature})
+                      </label>
+                      <input
+                        className="hc-input"
+                        type="number"
+                        step="0.1"
+                        min="0"
+                        max="1"
+                        value={inspectForm.temperature}
+                        onChange={(e) => setInspectForm({ ...inspectForm, temperature: e.target.value })}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.6rem', paddingTop: '1.2rem' }}>
+                      <input
+                        id="insp-ai-enabled"
+                        type="checkbox"
+                        checked={inspectForm.ai_enabled}
+                        onChange={(e) => setInspectForm({ ...inspectForm, ai_enabled: e.target.checked })}
+                      />
+                      <label htmlFor="insp-ai-enabled" style={{ fontSize: '0.85rem' }}>
+                        Agente IA Habilitado
+                      </label>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+                      System Prompt (Instrucciones del Agente)
+                    </label>
+                    <textarea
+                      className="hc-textarea"
+                      rows={6}
+                      value={inspectForm.system_prompt}
+                      onChange={(e) => setInspectForm({ ...inspectForm, system_prompt: e.target.value })}
+                    />
+                  </div>
+
+                  <div>
+                    <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+                      Base de Conocimiento (Precios, ubicación, reglas)
+                    </label>
+                    <textarea
+                      className="hc-textarea"
+                      rows={4}
+                      value={inspectForm.knowledge_base}
+                      onChange={(e) => setInspectForm({ ...inspectForm, knowledge_base: e.target.value })}
+                    />
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem' }}>
+                    <div>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.8rem', marginBottom: '0.35rem' }}>
+                        <input
+                          type="checkbox"
+                          checked={inspectForm.triage_enabled}
+                          onChange={(e) => setInspectForm({ ...inspectForm, triage_enabled: e.target.checked })}
+                        />
+                        <span>Regla de Triaje Activa</span>
+                      </label>
+                      <input
+                        className="hc-input"
+                        placeholder="Prompt de triaje personalizado..."
+                        value={inspectForm.triage_prompt}
+                        onChange={(e) => setInspectForm({ ...inspectForm, triage_prompt: e.target.value })}
+                      />
+                    </div>
+                    <div>
+                      <label style={{ display: 'block', fontSize: '0.78rem', color: 'var(--text-secondary)', marginBottom: '0.35rem' }}>
+                        Palabras clave de escalamiento (separadas por coma)
+                      </label>
+                      <input
+                        className="hc-input"
+                        value={inspectForm.handoff_keywords}
+                        onChange={(e) => setInspectForm({ ...inspectForm, handoff_keywords: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {inspectTab === 'analysis' && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                  <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
+                    <input
+                      className="hc-input"
+                      style={{ flex: 1, minWidth: '260px' }}
+                      placeholder="Describe un síntoma o pregunta de soporte (opcional), ej: ¿Por qué responde como negocio si es personal?"
+                      value={analysisQuestion}
+                      onChange={(e) => setAnalysisQuestion(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="hc-btn hc-btn-primary"
+                      disabled={analyzing}
+                      onClick={runAiAnalysis}
+                    >
+                      <Bot size={16} />
+                      <span>{analyzing ? 'Analizando con IA...' : 'Analizar con IA'}</span>
+                    </button>
+                  </div>
+
+                  {analysisResult?.analysis && (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem', padding: '1rem', borderRadius: '12px', background: 'rgba(7,8,10,0.7)', border: '1px solid var(--border-hairline)' }}>
+                      <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)' }}>
+                        Modelo utilizado: {analysisResult.provider} / {analysisResult.modelName}
+                      </div>
+                      <div>
+                        <strong style={{ fontSize: '0.9rem' }}>Diagnóstico</strong>
+                        <p style={{ fontSize: '0.86rem', color: 'var(--text-secondary)', marginTop: '0.3rem', lineHeight: 1.5 }}>
+                          {analysisResult.analysis.summary}
+                        </p>
+                      </div>
+                      {Array.isArray(analysisResult.analysis.issues) && analysisResult.analysis.issues.length > 0 && (
+                        <div>
+                          <strong style={{ fontSize: '0.9rem', color: '#f59e0b' }}>Problemas detectados</strong>
+                          <ul style={{ marginTop: '0.35rem', paddingLeft: '1.2rem', fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                            {analysisResult.analysis.issues.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {Array.isArray(analysisResult.analysis.recommendations) && analysisResult.analysis.recommendations.length > 0 && (
+                        <div>
+                          <strong style={{ fontSize: '0.9rem', color: '#10b981' }}>Recomendaciones</strong>
+                          <ul style={{ marginTop: '0.35rem', paddingLeft: '1.2rem', fontSize: '0.84rem', color: 'var(--text-secondary)', lineHeight: 1.5 }}>
+                            {analysisResult.analysis.recommendations.map((item, idx) => (
+                              <li key={idx}>{item}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {analysisResult.analysis.suggestedPrompt && (
+                        <div>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                            <strong style={{ fontSize: '0.9rem', color: '#22d3ee' }}>Prompt Sugerido</strong>
+                            <button
+                              type="button"
+                              className="hc-btn"
+                              style={{ padding: '0.35rem 0.7rem', fontSize: '0.78rem' }}
+                              onClick={() => {
+                                setInspectForm((prev) => ({ ...prev, system_prompt: analysisResult.analysis.suggestedPrompt }));
+                                setInspectTab('prompt');
+                                setToast({ type: 'success', title: 'Prompt aplicado al editor', message: 'Revisa el prompt y presiona "Guardar Cambios".' });
+                              }}
+                            >
+                              Aplicar al Editor de Prompt
+                            </button>
+                          </div>
+                          <pre style={{ whiteSpace: 'pre-wrap', fontSize: '0.8rem', background: '#07080c', padding: '0.75rem', borderRadius: '8px', color: '#cbd5e1' }}>
+                            {analysisResult.analysis.suggestedPrompt}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {inspectTab === 'logs' && inspectData && (
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
+                  <div>
+                    <h3 style={{ fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.5rem', display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                      <Activity size={15} /> Últimos Webhooks ({inspectData.recentWebhookLogs?.length || 0})
+                    </h3>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '280px', overflowY: 'auto' }}>
+                      {(inspectData.recentWebhookLogs || []).map((log) => (
+                        <div key={log.id} style={{ padding: '0.55rem', borderRadius: '8px', background: 'rgba(7,8,10,0.7)', fontSize: '0.76rem' }}>
+                          <div style={{ color: '#22d3ee', fontWeight: 600 }}>
+                            {log.channel} · {log.event_type}
+                          </div>
+                          <div style={{ color: 'var(--text-muted)', marginTop: '0.2rem', wordBreak: 'break-word' }}>
+                            {log.payload_preview}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div>
+                    <h3 style={{ fontSize: '0.9rem', fontWeight: 600, marginBottom: '0.5rem' }}>
+                      Últimos Mensajes ({inspectData.recentMessages?.length || 0})
+                    </h3>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', maxHeight: '280px', overflowY: 'auto' }}>
+                      {(inspectData.recentMessages || []).map((msg) => (
+                        <div key={msg.id} style={{ padding: '0.55rem', borderRadius: '8px', background: 'rgba(7,8,10,0.7)', fontSize: '0.78rem' }}>
+                          <div style={{ color: msg.sender_type === 'contact' ? '#10b981' : '#8b5cf6', fontWeight: 600 }}>
+                            {msg.sender_type === 'contact' ? `${msg.contact_name || msg.contact_phone || 'Contacto'}` : 'Agente IA'} ({msg.message_type})
+                          </div>
+                          <div style={{ color: 'var(--text-secondary)', marginTop: '0.2rem' }}>{msg.content}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </SpotlightCard>
       )}
     </div>
